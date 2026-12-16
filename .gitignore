@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+venv/
+.venv/
+
+# 本地数据库（不要提交你的记账数据）
+data/*.db
+*.sqlite
+
+# IDE
+.vscode/
+.idea/
