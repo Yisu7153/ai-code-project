@@ -99,6 +99,21 @@ class TransactionCrudTests(RepositoryTestCase):
         self.assertIsNone(repository.get_transaction(self.conn, tx_id))
         self.assertFalse(repository.delete_transaction(self.conn, tx_id))
 
+    def test_update_and_delete_missing_id_leave_other_records_untouched(self):
+        tx_id = self.add_expense(3550, "餐饮", "2026-12-16", "午饭")
+        self.assertFalse(
+            repository.update_transaction(
+                self.conn, 999, INCOME, 100, "工资", "2026-12-15", "改错"
+            )
+        )
+        self.assertFalse(repository.delete_transaction(self.conn, 999))
+        tx = repository.get_transaction(self.conn, tx_id)
+        self.assertEqual(tx.type, EXPENSE)
+        self.assertEqual(tx.amount_cents, 3550)
+        self.assertEqual(tx.category, "餐饮")
+        self.assertEqual(tx.date, "2026-12-16")
+        self.assertEqual(tx.note, "午饭")
+
 
 class TransactionQueryTests(RepositoryTestCase):
     def setUp(self):
