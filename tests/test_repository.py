@@ -146,6 +146,110 @@ class TransactionQueryTests(RepositoryTestCase):
         # [(分类, 合计金额分, 笔数)]，按合计降序
         self.assertEqual(totals, [("交通", 2000, 1), ("餐饮", 1000, 1)])
 
+    def test_filter_by_start_date_is_inclusive(self):
+        txs = repository.list_transactions(self.conn, start_date="2026-12-16")
+        self.assertEqual([tx.id for tx in txs], [self.t3, self.t2])
+
+    def test_filter_by_end_date_is_inclusive(self):
+        txs = repository.list_transactions(self.conn, end_date="2026-12-10")
+        self.assertEqual([tx.id for tx in txs], [self.t1, self.t4])
+
+    def test_filter_by_date_range_is_inclusive(self):
+        txs = repository.list_transactions(
+            self.conn, start_date="2026-12-10", end_date="2026-12-16"
+        )
+        self.assertEqual([tx.id for tx in txs], [self.t3, self.t2, self.t1])
+
+    def test_date_range_combined_with_month_type_and_category(self):
+        txs = repository.list_transactions(
+            self.conn,
+            month="2026-12",
+            start_date="2026-12-16",
+            end_date="2026-12-31",
+            tx_type=EXPENSE,
+        )
+        self.assertEqual([tx.id for tx in txs], [self.t2])
+
+        # 月份与日期范围取交集：11 月的记录被月份条件排除
+        txs = repository.list_transactions(
+            self.conn, month="2026-12", start_date="2026-11-01", end_date="2026-12-31"
+        )
+        self.assertEqual({tx.id for tx in txs}, {self.t1, self.t2, self.t3})
+
+    def test_date_range_with_limit_and_offset(self):
+        self.assertEqual(
+            [
+                tx.id
+                for tx in repository.list_transactions(
+                    self.conn, start_date="2026-12-01", limit=1, offset=1
+                )
+            ],
+            [self.t2],
+        )
+
+    def test_invalid_date_filters_raise(self):
+        with self.assertRaises(ValueError):
+            repository.list_transactions(self.conn, start_date="2026-13-01")
+        with self.assertRaises(ValueError):
+            repository.list_transactions(self.conn, end_date="not-a-date")
+        with self.assertRaises(ValueError):
+            repository.list_transactions(
+                self.conn, start_date="2026-12-16", end_date="2026-12-10"
+            )
+
+    def test_count_transactions(self):
+        self.assertEqual(repository.count_transactions(self.conn), 4)
+        self.assertEqual(repository.count_transactions(self.conn, month="2026-12"), 3)
+        self.assertEqual(
+            repository.count_transactions(self.conn, month="2026-12", tx_type=EXPENSE), 2
+        )
+        self.assertEqual(repository.count_transactions(self.conn, category="餐饮"), 2)
+        self.assertEqual(
+            repository.count_transactions(
+                self.conn, start_date="2026-12-10", end_date="2026-12-16"
+            ),
+            3,
+        )
+        self.assertEqual(
+            repository.count_transactions(
+                self.conn, start_date="2026-12-10", end_date="2026-12-16", tx_type=INCOME
+            ),
+            1,
+        )
+        self.assertEqual(repository.count_transactions(self.conn, month="2026-10"), 0)
+
+    def test_count_transactions_rejects_invalid_range(self):
+        with self.assertRaises(ValueError):
+            repository.count_transactions(
+                self.conn, start_date="2026-12-16", end_date="2026-12-10"
+            )
+
+    def test_transaction_totals(self):
+        self.assertEqual(repository.transaction_totals(self.conn), (500000, 6000))
+        self.assertEqual(
+            repository.transaction_totals(self.conn, month="2026-12"), (500000, 3000)
+        )
+        self.assertEqual(
+            repository.transaction_totals(
+                self.conn, start_date="2026-11-30", end_date="2026-12-10"
+            ),
+            (0, 4000),
+        )
+        self.assertEqual(
+            repository.transaction_totals(self.conn, month="2026-12", tx_type=INCOME),
+            (500000, 0),
+        )
+        self.assertEqual(
+            repository.transaction_totals(self.conn, category="餐饮"), (0, 4000)
+        )
+        self.assertEqual(repository.transaction_totals(self.conn, month="2026-10"), (0, 0))
+
+    def test_transaction_totals_rejects_invalid_filters(self):
+        with self.assertRaises(ValueError):
+            repository.transaction_totals(self.conn, start_date="bad")
+        with self.assertRaises(ValueError):
+            repository.transaction_totals(self.conn, tx_type="other")
+
 
 class BudgetTests(RepositoryTestCase):
     def test_set_get_and_overwrite(self):

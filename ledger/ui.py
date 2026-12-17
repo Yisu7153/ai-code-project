@@ -15,7 +15,7 @@ from . import io_utils, reports, repository, validators
 from .db import PROJECT_ROOT
 from .models import EXPENSE, INCOME, TOTAL_BUDGET_CATEGORY, CategoryStat, Transaction
 
-MAX_LIST_ROWS = 50  # 查看记录时最多显示的行数
+PAGE_SIZE = 10  # 查看记录时每页显示的条数
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +240,20 @@ class LedgerUI:
         month = self._prompt_valid(
             "月份（YYYY-MM，直接回车查看全部）：", validators.validate_month, allow_blank=True
         )
-        month_filter = month if month else None
+        month_filter = month or None
+        start_raw = self._prompt_valid(
+            "开始日期（YYYY-MM-DD，直接回车不限）：", validators.validate_date, allow_blank=True
+        )
+        start_date = start_raw or None
+        while True:
+            end_raw = self._prompt_valid(
+                "结束日期（YYYY-MM-DD，直接回车不限）：", validators.validate_date, allow_blank=True
+            )
+            end_date = end_raw or None
+            if start_date is not None and end_date is not None and end_date < start_date:
+                print("  输入有误：结束日期不能早于开始日期，请重新输入。")
+                continue
+            break
         type_raw = self._prompt_valid(
             "类型筛选（1.全部  2.支出  3.收入，直接回车默认 1）：",
             self._parse_type_filter,
@@ -252,41 +265,70 @@ class LedgerUI:
         )
         category_filter = category_raw if category_raw else None
 
-        transactions = repository.list_transactions(
-            self.conn, month=month_filter, tx_type=type_filter, category=category_filter
-        )
-        if not transactions:
+        filter_kwargs = {
+            "month": month_filter,
+            "tx_type": type_filter,
+            "category": category_filter,
+            "start_date": start_date,
+            "end_date": end_date,
+        }
+        total = repository.count_transactions(self.conn, **filter_kwargs)
+        if total == 0:
             print("没有符合条件的记录。")
             return
 
-        shown = transactions[:MAX_LIST_ROWS]
-        rows = [
-            [
-                str(tx.id),
-                validators.TYPE_LABELS[tx.type],
-                validators.format_amount(tx.amount_cents),
-                tx.category,
-                tx.date,
-                tx.note or "-",
+        total_pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
+        income, expense = repository.transaction_totals(self.conn, **filter_kwargs)
+        page = 1
+        while True:
+            transactions = repository.list_transactions(
+                self.conn, **filter_kwargs, limit=PAGE_SIZE, offset=(page - 1) * PAGE_SIZE
+            )
+            rows = [
+                [
+                    str(tx.id),
+                    validators.TYPE_LABELS[tx.type],
+                    validators.format_amount(tx.amount_cents),
+                    tx.category,
+                    tx.date,
+                    tx.note or "-",
+                ]
+                for tx in transactions
             ]
-            for tx in shown
-        ]
-        print()
-        print_table(
-            ["ID", "类型", "金额(元)", "分类", "日期", "备注"],
-            rows,
-            aligns=["right", "left", "right", "left", "left", "left"],
-        )
-        if len(transactions) > MAX_LIST_ROWS:
-            print(f"\n共 {len(transactions)} 条，仅显示最近 {MAX_LIST_ROWS} 条，可用筛选条件缩小范围。")
+            print()
+            print(f"第 {page}/{total_pages} 页，共 {total} 条（每页 {PAGE_SIZE} 条）")
+            print_table(
+                ["ID", "类型", "金额(元)", "分类", "日期", "备注"],
+                rows,
+                aligns=["right", "left", "right", "left", "left", "left"],
+            )
+            print(
+                f"\n合计：收入 {validators.format_amount(income)} 元，"
+                f"支出 {validators.format_amount(expense)} 元，"
+                f"结余 {validators.format_amount(income - expense)} 元"
+            )
 
-        income = sum(tx.amount_cents for tx in transactions if tx.type == INCOME)
-        expense = sum(tx.amount_cents for tx in transactions if tx.type == EXPENSE)
-        print(
-            f"\n合计：收入 {validators.format_amount(income)} 元，"
-            f"支出 {validators.format_amount(expense)} 元，"
-            f"结余 {validators.format_amount(income - expense)} 元"
-        )
+            action = input("翻页（n=下一页，p=上一页，输入页码跳转，0=返回）：").strip().lower()
+            if action == "0":
+                return
+            if action == "n":
+                if page < total_pages:
+                    page += 1
+                else:
+                    print("  已经是最后一页。")
+            elif action == "p":
+                if page > 1:
+                    page -= 1
+                else:
+                    print("  已经是第一页。")
+            elif action.isdigit():
+                target = int(action)
+                if 1 <= target <= total_pages:
+                    page = target
+                else:
+                    print(f"  输入有误：页码应在 1 到 {total_pages} 之间。")
+            else:
+                print("  输入有误：请输入 n、p、页码或 0。")
 
     # ---- 3. 修改记录 ----
 

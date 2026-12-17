@@ -172,12 +172,14 @@ class AddRecordMenuTests(UiTestCase):
 
 
 class ListRecordsMenuTests(UiTestCase):
+    # 查看记录的输入顺序：月份、开始日期、结束日期、类型、分类、翻页操作
+
     def test_filter_by_month_type_and_category(self):
         self.seed_expense(3550, "餐饮", "2026-12-16", "午饭")
         self.seed_income(800000, "工资", "2026-12-10")
         self.seed_expense(500, "交通", "2026-11-02", "地铁")
 
-        out = self.call(self.ui.list_records_menu, "2026-12", "2", "餐饮")
+        out = self.call(self.ui.list_records_menu, "2026-12", "", "", "2", "餐饮", "0")
         self.assertIn("午饭", out)
         self.assertNotIn("工资", out)
         self.assertNotIn("地铁", out)
@@ -186,7 +188,7 @@ class ListRecordsMenuTests(UiTestCase):
     def test_show_all_records_with_blank_filters(self):
         self.seed_expense(3550, "餐饮", "2026-12-16", "午饭")
         self.seed_income(800000, "工资", "2026-12-10")
-        out = self.call(self.ui.list_records_menu, "", "", "")
+        out = self.call(self.ui.list_records_menu, "", "", "", "", "", "0")
         self.assertIn("午饭", out)
         self.assertIn("工资", out)
         self.assertIn("合计：收入 8000.00 元，支出 35.50 元，结余 7964.50 元", out)
@@ -194,20 +196,133 @@ class ListRecordsMenuTests(UiTestCase):
     def test_type_filter_income_only(self):
         self.seed_expense(3550, "餐饮", "2026-12-16", "午饭")
         self.seed_income(800000, "工资", "2026-12-10")
-        out = self.call(self.ui.list_records_menu, "", "3", "")
+        out = self.call(self.ui.list_records_menu, "", "", "", "3", "", "0")
         self.assertIn("工资", out)
         self.assertNotIn("午饭", out)
 
     def test_empty_result(self):
         self.seed_expense()
-        out = self.call(self.ui.list_records_menu, "2026-10", "", "")
+        out = self.call(self.ui.list_records_menu, "2026-10", "", "", "", "", )
         self.assertIn("没有符合条件的记录", out)
 
     def test_invalid_type_filter_reprompts(self):
         self.seed_expense()
-        out = self.call(self.ui.list_records_menu, "2026-12", "9", "1", "")
+        out = self.call(self.ui.list_records_menu, "2026-12", "", "", "9", "1", "", "0")
         self.assertIn("输入有误", out)
         self.assertIn("午饭", out)
+
+    def test_date_range_filter_is_inclusive(self):
+        self.seed_expense(100, "餐饮", "2026-12-01", "一号")
+        self.seed_expense(200, "餐饮", "2026-12-10", "十号")
+        self.seed_expense(300, "餐饮", "2026-12-15", "十五号")
+        self.seed_expense(400, "餐饮", "2026-12-20", "二十号")
+        out = self.call(
+            self.ui.list_records_menu, "", "2026-12-10", "2026-12-15", "", "", "0"
+        )
+        self.assertIn("十号", out)
+        self.assertIn("十五号", out)
+        self.assertNotIn("一号", out)
+        self.assertNotIn("二十号", out)
+        self.assertIn("共 2 条", out)
+        self.assertIn("支出 5.00 元", out)
+
+    def test_open_ended_date_filters(self):
+        self.seed_expense(100, "餐饮", "2026-12-01", "一号")
+        self.seed_expense(200, "餐饮", "2026-12-10", "十号")
+        self.seed_expense(300, "餐饮", "2026-12-20", "二十号")
+        # 只填开始日期
+        out = self.call(self.ui.list_records_menu, "", "2026-12-10", "", "", "", "0")
+        self.assertIn("十号", out)
+        self.assertIn("二十号", out)
+        self.assertNotIn("一号", out)
+        # 只填结束日期
+        out = self.call(self.ui.list_records_menu, "", "", "2026-12-10", "", "", "0")
+        self.assertIn("一号", out)
+        self.assertIn("十号", out)
+        self.assertNotIn("二十号", out)
+
+    def test_month_and_date_range_combine(self):
+        self.seed_expense(100, "餐饮", "2026-11-20", "十一月")
+        self.seed_expense(200, "餐饮", "2026-12-05", "初")
+        self.seed_expense(300, "餐饮", "2026-12-20", "末")
+        out = self.call(
+            self.ui.list_records_menu,
+            "2026-12", "2026-12-01", "2026-12-10", "", "", "0",
+        )
+        self.assertIn("初", out)
+        self.assertNotIn("末", out)
+        self.assertNotIn("十一月", out)
+        self.assertIn("共 1 条", out)
+
+    def test_end_date_before_start_date_reprompts(self):
+        self.seed_expense(100, "餐饮", "2026-12-05", "初")
+        self.seed_expense(200, "餐饮", "2026-12-20", "末")
+        out = self.call(
+            self.ui.list_records_menu,
+            "", "2026-12-20", "2026-12-10", "2026-12-25", "", "", "0",
+        )
+        self.assertIn("结束日期不能早于开始日期", out)
+        self.assertIn("末", out)
+        self.assertNotIn("初", out)
+
+    def _seed_many(self, count: int):
+        # 日期从 2026-12-01 递增，金额 1.00 元，备注「记录01」…「记录25」
+        for i in range(1, count + 1):
+            self.seed_expense(100, "餐饮", f"2026-12-{i:02d}", f"记录{i:02d}")
+
+    def test_pagination_first_page_and_totals_across_all_pages(self):
+        self._seed_many(25)
+        out = self.call(self.ui.list_records_menu, "", "", "", "", "", "0")
+        self.assertIn("第 1/3 页，共 25 条（每页 10 条）", out)
+        # 第一页显示最新的 10 条：记录25 ~ 记录16
+        self.assertIn("记录25", out)
+        self.assertIn("记录16", out)
+        self.assertNotIn("记录15", out)
+        self.assertNotIn("记录01", out)
+        # 合计覆盖全部 25 条，而不是只算当前页 10 条
+        self.assertIn("合计：收入 0.00 元，支出 25.00 元，结余 -25.00 元", out)
+
+    def test_pagination_jump_to_last_page(self):
+        self._seed_many(25)
+        out = self.call(self.ui.list_records_menu, "", "", "", "", "", "3", "0")
+        self.assertIn("第 3/3 页，共 25 条（每页 10 条）", out)
+        page3 = out.split("第 3/3 页", 1)[1]
+        self.assertIn("记录05", page3)
+        self.assertIn("记录01", page3)
+        self.assertNotIn("记录25", page3)
+        self.assertNotIn("记录06", page3)
+
+    def test_pagination_navigation_and_boundaries(self):
+        self._seed_many(25)
+        out = self.call(
+            self.ui.list_records_menu,
+            "", "", "", "", "",
+            "p",    # 第一页再上一页 -> 提示
+            "n",    # -> 第 2 页
+            "n",    # -> 第 3 页
+            "n",    # 最后一页下一页 -> 提示
+            "p",    # -> 第 2 页
+            "99",   # 页码越界 -> 提示
+            "abc",  # 非法输入 -> 提示
+            "1",    # 跳回第 1 页
+            "0",    # 返回
+        )
+        self.assertIn("已经是第一页", out)
+        self.assertIn("第 2/3 页", out)
+        self.assertIn("第 3/3 页", out)
+        self.assertIn("已经是最后一页", out)
+        self.assertIn("页码应在 1 到 3 之间", out)
+        self.assertIn("请输入 n、p、页码或 0", out)
+        self.assertIn("记录15", out)  # 第 2 页首条
+        self.assertIn("记录01", out)  # 第 3 页
+        self.assertIn("记录25", out)  # 第 1 页
+
+    def test_single_page_when_records_fit(self):
+        self._seed_many(10)
+        out = self.call(self.ui.list_records_menu, "", "", "", "", "", "0")
+        self.assertIn("第 1/1 页，共 10 条（每页 10 条）", out)
+        self.assertIn("记录10", out)
+        self.assertIn("记录01", out)
 
 
 class EditRecordMenuTests(UiTestCase):
