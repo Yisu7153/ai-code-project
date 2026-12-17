@@ -83,18 +83,17 @@ def get_transaction(conn: sqlite3.Connection, tx_id: int) -> Transaction | None:
     return _row_to_transaction(row) if row is not None else None
 
 
-def list_transactions(
-    conn: sqlite3.Connection,
+def _transaction_filters(
     month: str | None = None,
     tx_type: str | None = None,
     category: str | None = None,
-    limit: int | None = None,
-    offset: int = 0,
-) -> list[Transaction]:
-    """查询记录列表，可按月份、类型、分类筛选，按日期和 id 倒序排列。
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> tuple[str, list[object]]:
+    """根据筛选条件构造 WHERE 子句和参数列表。
 
-    month 形如 '2026-12'；为 None 表示不限月份。
-    limit 为 None 表示不限制返回条数。
+    返回 (where_sql, params)；没有任何条件时 where_sql 为空字符串。
+    月份与日期范围可以叠加；日期范围为闭区间（包含起止当天）。
     """
     clauses: list[str] = []
     params: list[object] = []
@@ -103,6 +102,16 @@ def list_transactions(
         month = validators.validate_month(month)
         clauses.append("date LIKE ?")
         params.append(f"{month}-%")
+    if start_date is not None:
+        start_date = validators.validate_date(start_date)
+        clauses.append("date >= ?")
+        params.append(start_date)
+    if end_date is not None:
+        end_date = validators.validate_date(end_date)
+        clauses.append("date <= ?")
+        params.append(end_date)
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise ValueError("开始日期不能晚于结束日期")
     if tx_type is not None:
         if tx_type not in (INCOME, EXPENSE):
             raise ValueError("无效的交易类型")
@@ -112,16 +121,73 @@ def list_transactions(
         clauses.append("category = ?")
         params.append(category)
 
-    sql = "SELECT * FROM transactions"
-    if clauses:
-        sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY date DESC, id DESC"
+    where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
+    return where_sql, params
+
+
+def list_transactions(
+    conn: sqlite3.Connection,
+    month: str | None = None,
+    tx_type: str | None = None,
+    category: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> list[Transaction]:
+    """查询记录列表，可按月份、日期范围、类型、分类筛选，按日期和 id 倒序排列。
+
+    month 形如 '2026-12'；为 None 表示不限月份。
+    start_date / end_date 形如 '2026-12-16'，为闭区间，可与 month 叠加使用。
+    limit 为 None 表示不限制返回条数；offset 用于分页。
+    """
+    where_sql, params = _transaction_filters(month, tx_type, category, start_date, end_date)
+
+    sql = "SELECT * FROM transactions" + where_sql + " ORDER BY date DESC, id DESC"
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params.extend([limit, offset])
 
     rows = conn.execute(sql, params).fetchall()
     return [_row_to_transaction(row) for row in rows]
+
+
+def count_transactions(
+    conn: sqlite3.Connection,
+    month: str | None = None,
+    tx_type: str | None = None,
+    category: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> int:
+    """统计符合条件的记录总数，筛选参数含义与 list_transactions 相同。"""
+    where_sql, params = _transaction_filters(month, tx_type, category, start_date, end_date)
+    row = conn.execute("SELECT COUNT(*) AS cnt FROM transactions" + where_sql, params).fetchone()
+    return int(row["cnt"])
+
+
+def transaction_totals(
+    conn: sqlite3.Connection,
+    month: str | None = None,
+    tx_type: str | None = None,
+    category: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> tuple[int, int]:
+    """统计全部符合条件的记录的收入/支出合计（分），返回 (收入合计, 支出合计)。
+
+    与 list_transactions 不同，不受 limit/offset 影响，分页时用于计算总合计。
+    没有匹配记录时返回 (0, 0)。
+    """
+    where_sql, params = _transaction_filters(month, tx_type, category, start_date, end_date)
+    row = conn.execute(
+        "SELECT "
+        "COALESCE(SUM(CASE WHEN type = ? THEN amount_cents ELSE 0 END), 0) AS income_cents, "
+        "COALESCE(SUM(CASE WHEN type = ? THEN amount_cents ELSE 0 END), 0) AS expense_cents "
+        "FROM transactions" + where_sql,
+        [INCOME, EXPENSE, *params],
+    ).fetchone()
+    return int(row["income_cents"]), int(row["expense_cents"])
 
 
 def update_transaction(
