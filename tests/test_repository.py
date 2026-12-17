@@ -74,6 +74,25 @@ class TransactionCrudTests(RepositoryTestCase):
         )
         self.assertFalse(ok)
 
+    def test_update_rejects_invalid_fields_and_keeps_original(self):
+        tx_id = self.add_expense(3550, "餐饮", "2026-12-16", "午饭")
+        with self.assertRaises(ValueError):
+            repository.update_transaction(
+                self.conn, tx_id, EXPENSE, -1, "餐饮", "2026-12-16", ""
+            )
+        with self.assertRaises(ValueError):
+            repository.update_transaction(
+                self.conn, tx_id, EXPENSE, 100, "餐饮", "2026-13-99", ""
+            )
+        with self.assertRaises(ValueError):
+            repository.update_transaction(
+                self.conn, tx_id, "unknown", 100, "餐饮", "2026-12-16", ""
+            )
+        tx = repository.get_transaction(self.conn, tx_id)
+        self.assertEqual(tx.amount_cents, 3550)
+        self.assertEqual(tx.date, "2026-12-16")
+        self.assertEqual(tx.note, "午饭")
+
     def test_delete_existing_and_missing(self):
         tx_id = self.add_expense(100)
         self.assertTrue(repository.delete_transaction(self.conn, tx_id))

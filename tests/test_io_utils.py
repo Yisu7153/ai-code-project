@@ -57,6 +57,12 @@ class CsvTests(IoTestCase):
         lines = path.read_text(encoding="utf-8-sig").splitlines()
         self.assertEqual(len(lines), 3)  # 表头 + 2 行
 
+    def test_export_csv_invalid_month_raises_without_creating_file(self):
+        path = self.dir / "bad.csv"
+        with self.assertRaises(ValueError):
+            io_utils.export_csv(self.conn, path, month="2026-13")
+        self.assertFalse(path.exists())
+
     def test_csv_export_then_import_round_trip(self):
         path = self.dir / "roundtrip.csv"
         io_utils.export_csv(self.conn, path)
