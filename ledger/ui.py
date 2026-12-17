@@ -100,20 +100,25 @@ class LedgerUI:
             prompt, validators.validate_month, default=validators.current_month()
         )
 
-    def _select_transaction(self, prompt: str) -> Transaction | None:
-        """让用户输入记录 ID 并查出记录；输入 0 返回 None（取消）。"""
-        while True:
-            raw = input(prompt).strip()
-            if raw == "0":
-                return None
-            if not raw.isdigit():
-                print("  请输入数字 ID（输入 0 返回）。")
-                continue
-            tx = repository.get_transaction(self.conn, int(raw))
-            if tx is None:
-                print("  未找到该记录，请重新输入（输入 0 返回）。")
-                continue
-            return tx
+    def _ask_transaction(self, prompt: str) -> Transaction | None:
+        """询问一次记录 ID 并查询；失败时给出提示并返回 None（回到菜单）。
+
+        - 输入 0：取消，返回 None；
+        - 空输入或非数字：提示输入有误，返回 None；
+        - 数据库中不存在：提示未找到，返回 None。
+        """
+        raw = input(prompt).strip()
+        if raw == "0":
+            print("已取消。")
+            return None
+        if not raw.isdigit():
+            print("  输入有误：请输入数字 ID（输入 0 返回）。")
+            return None
+        tx = repository.get_transaction(self.conn, int(raw))
+        if tx is None:
+            print(f"  未找到 ID 为 {int(raw)} 的记录。")
+            return None
+        return tx
 
     def _choose_category(self, tx_type: str, current: str | None = None) -> str:
         """选择分类：可输入序号或自定义名称；current 不为 None 时回车保持 current。"""
@@ -139,13 +144,14 @@ class LedgerUI:
     # ---- 展示辅助 ----
 
     @staticmethod
-    def _format_tx_brief(tx: Transaction) -> str:
-        """单条记录的简要文字描述，用于添加/修改/删除后的回显。"""
-        note = f"（备注：{tx.note}）" if tx.note else ""
-        return (
-            f"#{tx.id} [{validators.TYPE_LABELS[tx.type]}] "
-            f"{validators.format_amount(tx.amount_cents)} 元 | {tx.category} | {tx.date}{note}"
-        )
+    def _print_transaction_detail(tx: Transaction) -> None:
+        """逐项打印一条记录的详情，用于修改/删除前核对。"""
+        print(f"记录 #{tx.id} 详情：")
+        print(f"  类型：{validators.TYPE_LABELS[tx.type]}")
+        print(f"  金额：{validators.format_amount(tx.amount_cents)} 元")
+        print(f"  分类：{tx.category}")
+        print(f"  日期：{tx.date}")
+        print(f"  备注：{tx.note or '（无）'}")
 
     @staticmethod
     def _print_alerts(alerts: list) -> None:
@@ -334,10 +340,10 @@ class LedgerUI:
 
     def edit_record_menu(self) -> None:
         print("\n--- 修改记录 ---")
-        tx = self._select_transaction("请输入要修改的记录 ID（输入 0 返回）：")
+        tx = self._ask_transaction("请输入要修改的记录 ID（输入 0 返回）：")
         if tx is None:
             return
-        print(f"当前记录：{self._format_tx_brief(tx)}")
+        self._print_transaction_detail(tx)
         print("以下各项直接回车表示保持不变：")
 
         tx_type = self._prompt_valid(
@@ -362,9 +368,12 @@ class LedgerUI:
             default=tx.note,
         )
 
-        repository.update_transaction(
+        updated = repository.update_transaction(
             self.conn, tx.id, tx_type, amount_cents, category, date, note
         )
+        if not updated:
+            print(f"修改失败：未找到记录 #{tx.id}。")
+            return
         print(f"修改成功！记录 #{tx.id} 已更新。")
         # 如果改后仍为支出，顺便检查预算
         if tx_type == EXPENSE:
@@ -375,16 +384,18 @@ class LedgerUI:
 
     def delete_record_menu(self) -> None:
         print("\n--- 删除记录 ---")
-        tx = self._select_transaction("请输入要删除的记录 ID（输入 0 返回）：")
+        tx = self._ask_transaction("请输入要删除的记录 ID（输入 0 返回）：")
         if tx is None:
             return
-        print(f"当前记录：{self._format_tx_brief(tx)}")
-        confirm = input("确认删除这条记录？(y/n)：").strip().lower()
-        if confirm == "y":
-            repository.delete_transaction(self.conn, tx.id)
+        self._print_transaction_detail(tx)
+        confirm = input("确认删除这条记录？(y/n，其他输入取消)：").strip().lower()
+        if confirm != "y":
+            print("已取消删除。")
+            return
+        if repository.delete_transaction(self.conn, tx.id):
             print(f"已删除记录 #{tx.id}。")
         else:
-            print("已取消删除。")
+            print(f"删除失败：未找到记录 #{tx.id}。")
 
     # ---- 5. 月度统计报表 ----
 

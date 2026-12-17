@@ -350,35 +350,127 @@ class EditRecordMenuTests(UiTestCase):
         self.assertEqual(tx.date, "2026-12-10")
         self.assertEqual(tx.note, "补发")
 
-    def test_cancel_with_zero_and_missing_id(self):
+    def test_detail_shows_all_original_fields(self):
+        tx_id = self.seed_expense(3550, "餐饮", "2026-12-16", "午饭")
+        out = self.call(self.ui.edit_record_menu, str(tx_id), "", "", "", "", "")
+        self.assertIn(f"记录 #{tx_id} 详情", out)
+        self.assertIn("类型：支出", out)
+        self.assertIn("金额：35.50 元", out)
+        self.assertIn("分类：餐饮", out)
+        self.assertIn("日期：2026-12-16", out)
+        self.assertIn("备注：午饭", out)
+        self.assertIn("直接回车表示保持不变", out)
+
+    def test_detail_shows_placeholder_for_empty_note(self):
+        tx_id = self.seed_expense(100, "交通", "2026-12-16", "")
+        out = self.call(self.ui.edit_record_menu, str(tx_id), "", "", "", "", "")
+        self.assertIn("备注：（无）", out)
+
+    def test_invalid_fields_reprompt_then_update(self):
+        tx_id = self.seed_expense(3550, "餐饮", "2026-12-16", "午饭")
+        out = self.call(
+            self.ui.edit_record_menu,
+            str(tx_id),
+            "x", "1",                 # 类型非法 -> 重输为支出
+            "abc", "20",              # 金额非法 -> 重输为 20 元
+            "",                       # 分类回车保持
+            "2026-02-30", "2026-12-17",  # 日期不存在 -> 重输
+            "",                       # 备注回车保持
+        )
+        self.assertEqual(out.count("输入有误"), 3)
+        self.assertIn("修改成功", out)
+        tx = repository.get_transaction(self.conn, tx_id)
+        self.assertEqual(tx.type, EXPENSE)
+        self.assertEqual(tx.amount_cents, 2000)
+        self.assertEqual(tx.category, "餐饮")
+        self.assertEqual(tx.date, "2026-12-17")
+        self.assertEqual(tx.note, "午饭")
+
+    def test_cancel_with_zero(self):
         tx_id = self.seed_expense()
         out = self.call(self.ui.edit_record_menu, "0")
-        self.assertEqual(out.strip(), "--- 修改记录 ---")
+        self.assertIn("已取消。", out)
+        self.assertNotIn("详情", out)
         self.assertIsNotNone(repository.get_transaction(self.conn, tx_id))
 
-        self.conn.execute("DELETE FROM transactions")
-        self.conn.commit()
-        out = self.call(self.ui.edit_record_menu, "abc", "99", "0")
-        self.assertIn("请输入数字 ID", out)
-        self.assertIn("未找到该记录", out)
+    def test_missing_id_returns_to_menu(self):
+        tx_id = self.seed_expense()
+        # 只提供 "99" 一个输入：若继续循环等待输入会抛 StopIteration，说明没有返回菜单
+        out = self.call(self.ui.edit_record_menu, "99")
+        self.assertIn("未找到 ID 为 99 的记录。", out)
+        self.assertNotIn("详情", out)
+        tx = repository.get_transaction(self.conn, tx_id)
+        self.assertEqual(tx.amount_cents, 3550)
+
+    def test_non_numeric_id_returns_to_menu(self):
+        tx_id = self.seed_expense()
+        out = self.call(self.ui.edit_record_menu, "abc")
+        self.assertIn("输入有误", out)
+        self.assertIn("数字 ID", out)
+        self.assertNotIn("详情", out)
+        self.assertIsNotNone(repository.get_transaction(self.conn, tx_id))
 
 
 class DeleteRecordMenuTests(UiTestCase):
-    def test_cancel_delete(self):
+    def test_detail_is_printed_before_confirmation(self):
+        tx_id = self.seed_expense(3550, "餐饮", "2026-12-16", "午饭")
+        out = self.call(self.ui.delete_record_menu, str(tx_id), "n")
+        for expected in [
+            f"记录 #{tx_id} 详情",
+            "类型：支出",
+            "金额：35.50 元",
+            "分类：餐饮",
+            "日期：2026-12-16",
+            "备注：午饭",
+        ]:
+            self.assertIn(expected, out)
+        self.assertLess(out.index("详情"), out.index("已取消删除"))
+        self.assertIsNotNone(repository.get_transaction(self.conn, tx_id))
+
+    def test_cancel_delete_with_n(self):
         tx_id = self.seed_expense()
         out = self.call(self.ui.delete_record_menu, str(tx_id), "n")
         self.assertIn("已取消删除", out)
         self.assertIsNotNone(repository.get_transaction(self.conn, tx_id))
 
-    def test_confirm_delete(self):
+    def test_other_confirmation_inputs_cancel_delete(self):
         tx_id = self.seed_expense()
-        out = self.call(self.ui.delete_record_menu, str(tx_id), "y")
-        self.assertIn(f"已删除记录 #{tx_id}", out)
-        self.assertIsNone(repository.get_transaction(self.conn, tx_id))
+        for answer in ["N", "yes", "", "x", "1"]:
+            with self.subTest(answer=answer):
+                out = self.call(self.ui.delete_record_menu, str(tx_id), answer)
+                self.assertIn("已取消删除", out)
+                self.assertNotIn("已删除记录", out)
+                self.assertIsNotNone(repository.get_transaction(self.conn, tx_id))
+
+    def test_confirm_delete_with_y_or_uppercase_Y(self):
+        for answer in ["y", "Y", " y "]:
+            with self.subTest(answer=answer):
+                tx_id = self.seed_expense(100, "餐饮", "2026-12-17", f"待删{answer}"[:4])
+                out = self.call(self.ui.delete_record_menu, str(tx_id), answer)
+                self.assertIn(f"已删除记录 #{tx_id}", out)
+                self.assertIsNone(repository.get_transaction(self.conn, tx_id))
+
+    def test_missing_id_returns_to_menu_without_confirm(self):
+        tx_id = self.seed_expense()
+        out = self.call(self.ui.delete_record_menu, "99")
+        self.assertIn("未找到 ID 为 99 的记录。", out)
+        self.assertNotIn("详情", out)
+        self.assertNotIn("已取消删除", out)
+        self.assertIsNotNone(repository.get_transaction(self.conn, tx_id))
+
+    def test_non_numeric_id_returns_to_menu(self):
+        tx_id = self.seed_expense()
+        out = self.call(self.ui.delete_record_menu, "abc")
+        self.assertIn("输入有误", out)
+        self.assertIn("数字 ID", out)
+        self.assertNotIn("详情", out)
+        self.assertIsNotNone(repository.get_transaction(self.conn, tx_id))
 
     def test_zero_returns_without_delete(self):
         tx_id = self.seed_expense()
-        self.call(self.ui.delete_record_menu, "0")
+        out = self.call(self.ui.delete_record_menu, "0")
+        self.assertIn("已取消。", out)
+        self.assertNotIn("详情", out)
         self.assertIsNotNone(repository.get_transaction(self.conn, tx_id))
 
 
